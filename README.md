@@ -25,6 +25,7 @@
 - **Multiple Storage Drivers** - Cache, Redis, or Database
 - **RFC 7231 Compliant** - Standard rate limit headers
 - **Burst Handling** - Token bucket algorithm for controlled bursts
+- **Shadow Mode** - Evaluate and log new limits without returning 429 (`THROTTLE_SMART_MODE=shadow`)
 - **Artisan Commands** - Status, analytics, cleanup, and management tools
 - **Testing Helpers** - Fluent testing API with `ThrottleSmartFake`
 
