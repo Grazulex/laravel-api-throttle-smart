@@ -12,6 +12,24 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Mode
+    |--------------------------------------------------------------------------
+    | "enforce": requests over a limit are rejected with a 429 (default).
+    | "shadow": every limit is still evaluated and counted, but a request
+    | that would have been rejected is logged and served normally. Use it to
+    | try new limits in production without blocking real clients.
+    | "log_channel" is the log channel (null = default channel) and
+    | "log_level" the PSR-3 level of the shadow log entries.
+    */
+    'mode' => env('THROTTLE_SMART_MODE', 'enforce'),
+
+    'shadow' => [
+        'log_channel' => env('THROTTLE_SMART_SHADOW_LOG_CHANNEL'),
+        'log_level' => env('THROTTLE_SMART_SHADOW_LOG_LEVEL', 'warning'),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Storage Driver
     |--------------------------------------------------------------------------
     | Supported: "redis", "cache", "database"

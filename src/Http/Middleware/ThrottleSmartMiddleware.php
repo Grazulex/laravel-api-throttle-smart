@@ -16,6 +16,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
 use Throwable;
@@ -31,6 +32,18 @@ class ThrottleSmartMiddleware
      * Request attribute holding the daily bandwidth counter key of the request.
      */
     public const string BANDWIDTH_ATTRIBUTE = 'throttle-smart.bandwidth';
+
+    /**
+     * Value of the "mode" configuration that logs limits instead of enforcing them.
+     */
+    public const string MODE_SHADOW = 'shadow';
+
+    /**
+     * PSR-3 log levels accepted by the "shadow.log_level" configuration.
+     *
+     * @var list<string>
+     */
+    protected const array LOG_LEVELS = ['emergency', 'alert', 'critical', 'error', 'warning', 'notice', 'info', 'debug'];
 
     public function __construct(
         protected ThrottleSmartManager $manager,
@@ -53,30 +66,63 @@ class ThrottleSmartMiddleware
             return $next($request);
         }
 
+        // In shadow mode, limits are evaluated and logged but never enforced
+        $shadow = $this->isShadowMode();
+
         // Get rate limits
         $limits = $this->manager->getLimits($request->user());
 
         // Check if rate limited
         if ($limits->isLimited) {
-            $this->manager->recordAnalytics($request, $limits->plan, 'rate_limited');
+            if ($shadow) {
+                $window = match ($limits->limitedBy) {
+                    'second' => $limits->perSecond,
+                    'hour' => $limits->perHour,
+                    'day' => $limits->perDay,
+                    default => $limits->perMinute,
+                } ?? $limits->getPrimaryLimit();
 
-            return $this->buildRateLimitedResponse($request, $limits);
+                $this->logShadowLimit($request, $limits->plan, 'rate_limit', [
+                    'limit_type' => $limits->limitedBy ?? 'minute',
+                    'limit' => $window['limit'],
+                    'retry_after' => $limits->retryAfter,
+                ]);
+            } else {
+                $this->manager->recordAnalytics($request, $limits->plan, 'rate_limited');
+
+                return $this->buildRateLimitedResponse($request, $limits);
+            }
         }
 
         // Check quota
         $quota = $this->manager->getQuota($request->user());
         if ($quota->isExceeded) {
-            $this->manager->recordAnalytics($request, $limits->plan, 'quota_exceeded');
+            if ($shadow) {
+                $this->logShadowLimit($request, $limits->plan, 'quota', [
+                    'quota_type' => 'monthly',
+                    'limit' => $quota->monthly['limit'] ?? 0,
+                    'used' => $quota->monthly['used'] ?? 0,
+                ]);
+            } else {
+                $this->manager->recordAnalytics($request, $limits->plan, 'quota_exceeded');
 
-            return $this->buildQuotaExceededResponse($request, $quota);
+                return $this->buildQuotaExceededResponse($request, $quota);
+            }
         }
 
         // Check the daily bandwidth quota (the response size is counted in terminate())
         $bandwidth = $this->manager->getBandwidth($request->user());
         if ($bandwidth['exceeded']) {
-            $this->manager->recordAnalytics($request, $limits->plan, 'quota_exceeded');
+            if ($shadow) {
+                $this->logShadowLimit($request, $limits->plan, 'bandwidth', [
+                    'limit' => $bandwidth['limit'] ?? 0,
+                    'used' => $bandwidth['used'],
+                ]);
+            } else {
+                $this->manager->recordAnalytics($request, $limits->plan, 'quota_exceeded');
 
-            return $this->buildBandwidthExceededResponse($request, $bandwidth);
+                return $this->buildBandwidthExceededResponse($request, $bandwidth);
+            }
         }
 
         // Reserve a concurrency slot (released in terminate())
@@ -84,9 +130,15 @@ class ThrottleSmartMiddleware
             $concurrency = $this->manager->acquireConcurrencySlot($request->user());
 
             if (! $concurrency['allowed']) {
-                $this->manager->recordAnalytics($request, $limits->plan, 'rate_limited');
+                if ($shadow) {
+                    $this->logShadowLimit($request, $limits->plan, 'concurrent', [
+                        'limit' => (int) $concurrency['limit'],
+                    ]);
+                } else {
+                    $this->manager->recordAnalytics($request, $limits->plan, 'rate_limited');
 
-                return $this->buildConcurrencyLimitedResponse($request, $limits, (int) $concurrency['limit']);
+                    return $this->buildConcurrencyLimitedResponse($request, $limits, (int) $concurrency['limit']);
+                }
             }
 
             if ($concurrency['key'] !== null && $concurrency['token'] !== null) {
@@ -167,6 +219,49 @@ class ThrottleSmartMiddleware
         $content = $response->getContent();
 
         return is_string($content) ? strlen($content) : 0;
+    }
+
+    /**
+     * Determine whether the middleware runs in shadow mode (config "mode").
+     */
+    protected function isShadowMode(): bool
+    {
+        $mode = config('throttle-smart.mode', 'enforce');
+
+        return is_string($mode) && strtolower(trim($mode)) === self::MODE_SHADOW;
+    }
+
+    /**
+     * Log a limit that would have rejected the request, in shadow mode.
+     *
+     * Logging failures are reported and never interrupt the request.
+     *
+     * @param  string  $type  One of "rate_limit", "quota", "bandwidth" or "concurrent"
+     * @param  array<string, mixed>  $details
+     */
+    protected function logShadowLimit(Request $request, string $plan, string $type, array $details = []): void
+    {
+        $channel = config('throttle-smart.shadow.log_channel');
+        $level = config('throttle-smart.shadow.log_level', 'warning');
+        $level = is_string($level) && in_array(strtolower($level), self::LOG_LEVELS, true)
+            ? strtolower($level)
+            : 'warning';
+
+        try {
+            Log::channel(is_string($channel) && $channel !== '' ? $channel : null)->log(
+                $level,
+                'Throttle shadow mode: request would have been limited.',
+                array_merge([
+                    'type' => $type,
+                    'key' => $this->getKeyForRequest($request),
+                    'plan' => $plan,
+                    'method' => strtoupper($request->method()),
+                    'path' => '/'.ltrim($request->path(), '/'),
+                ], $details),
+            );
+        } catch (Throwable $e) {
+            report($e);
+        }
     }
 
     /**
