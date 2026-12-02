@@ -32,13 +32,10 @@ class CacheDriver implements ConcurrencyStoreInterface, StorageDriverInterface
 
     public function increment(string $key, int $windowSeconds): array
     {
-        $cache = $this->getCache();
         $fullKey = $this->prefix.$key;
+        $windowSeconds = max(1, $windowSeconds);
 
-        $count = $cache->increment($fullKey);
-        if ($count === 1) {
-            $cache->put($fullKey, 1, $windowSeconds);
-        }
+        $count = $this->incrementCounter($fullKey, 1, $windowSeconds);
 
         $reset = time() + $windowSeconds;
 
@@ -50,7 +47,9 @@ class CacheDriver implements ConcurrencyStoreInterface, StorageDriverInterface
 
     public function get(string $key): ?int
     {
-        return $this->getCache()->get($this->prefix.$key);
+        $value = $this->getCache()->get($this->prefix.$key);
+
+        return is_numeric($value) ? (int) $value : null;
     }
 
     public function ttl(string $key): int
@@ -101,19 +100,14 @@ class CacheDriver implements ConcurrencyStoreInterface, StorageDriverInterface
 
     public function incrementQuota(string $key, int $cost = 1): int
     {
-        $cache = $this->getCache();
-        $fullKey = $this->prefix.'quota:'.$key;
-
-        $current = $cache->get($fullKey, 0);
-        $new = $current + $cost;
-        $cache->put($fullKey, $new, $this->getMonthlyTtl());
-
-        return $new;
+        return $this->incrementCounter($this->prefix.'quota:'.$key, $cost, max(1, $this->getMonthlyTtl()));
     }
 
     public function getQuota(string $key): int
     {
-        return $this->getCache()->get($this->prefix.'quota:'.$key, 0);
+        $value = $this->getCache()->get($this->prefix.'quota:'.$key, 0);
+
+        return is_numeric($value) ? (int) $value : 0;
     }
 
     public function resetQuota(string $key): bool
@@ -239,6 +233,31 @@ class CacheDriver implements ConcurrencyStoreInterface, StorageDriverInterface
         } catch (LockTimeoutException) {
             return $callback();
         }
+    }
+
+    /**
+     * Atomically add to a counter, creating it with the given TTL when missing.
+     *
+     * The counter is first created at 0 with its expiry (a no-op when it
+     * already exists), then incremented by the store. This never overwrites
+     * concurrent increments and works with stores that cannot increment a
+     * missing key (database, memcached).
+     */
+    protected function incrementCounter(string $fullKey, int $amount, int $ttl): int
+    {
+        $cache = $this->getCache();
+
+        $cache->add($fullKey, 0, $ttl);
+        $count = $cache->increment($fullKey, $amount);
+
+        if (is_numeric($count)) {
+            return (int) $count;
+        }
+
+        // The counter expired between add() and increment(): start a new one.
+        $cache->put($fullKey, $amount, $ttl);
+
+        return $amount;
     }
 
     protected function getCache(): Repository
