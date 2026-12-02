@@ -586,7 +586,9 @@ class ThrottleSmartManager
         }
 
         $method = strtoupper($request->method());
-        $path = trim($request->path(), '/');
+        // Match the decoded path, like the router does: "/api/v1/logi%6E"
+        // reaches the "/api/v1/login" route and must get the same limits.
+        $path = trim($request->decodedPath(), '/');
 
         foreach ($endpoints as $pattern => $override) {
             if (! is_string($pattern) || ! is_array($override)) {
