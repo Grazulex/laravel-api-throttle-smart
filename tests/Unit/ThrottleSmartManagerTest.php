@@ -176,6 +176,7 @@ it('checks if request would be limited', function (): void {
 
     $request = Mockery::mock(Request::class);
     $request->shouldReceive('user')->andReturn($user);
+    $request->shouldReceive('route')->andReturn(null);
 
     $this->driver->shouldReceive('get')
         ->andReturn(59);
@@ -192,6 +193,7 @@ it('checks if request would be limited when over limit', function (): void {
 
     $request = Mockery::mock(Request::class);
     $request->shouldReceive('user')->andReturn($user);
+    $request->shouldReceive('route')->andReturn(null);
 
     $this->driver->shouldReceive('get')
         ->andReturn(60);
