@@ -2,6 +2,26 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.9.0](https://github.com/Grazulex/laravel-api-throttle-smart/releases/tag/v0.9.0) (2026-12-02)
+
+### Security
+
+- Rate limits are enforced with the `database` and `memcached` cache stores (counters are created with `add()` and incremented atomically). See [GHSA-66cp-f8wr-v785](https://github.com/Grazulex/laravel-api-throttle-smart/security/advisories/GHSA-66cp-f8wr-v785).
+- Endpoint overrides are matched against the decoded request path.
+- The `#[RateLimit]` attribute is applied (a matching config pattern keeps priority).
+- Quota counters of unauthenticated requests are scoped by the key resolver or the client IP instead of one shared `anonymous` counter. See [GHSA-8vx2-8p58-hrhf](https://github.com/Grazulex/laravel-api-throttle-smart/security/advisories/GHSA-8vx2-8p58-hrhf).
+- With the Redis cache store, bandwidth and quota values are read as integers (bandwidth limit enforced, no more 500 errors).
+- `127.0.0.1` is no longer in the default bypass IPs, and bypass API keys are compared in constant time.
+
+### Fixed
+
+- Shadow mode tests no longer count deprecation log calls (CI broke with `symfony/http-foundation` 8.2).
+
+### Upgrade notes
+
+- Expect 429 responses where limits were silently not enforced before (database/memcached stores, encoded paths, `#[RateLimit]`).
+- If you published the config, check `bypass.ips`: your copy keeps its own value.
+
 ## [0.3.0](https://github.com/Grazulex/laravel-api-throttle-smart/releases/tag/v0.3.0) (2026-10-08)
 
 ### Changed
