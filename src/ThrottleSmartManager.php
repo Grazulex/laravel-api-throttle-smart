@@ -771,13 +771,17 @@ class ThrottleSmartManager
 
     /**
      * Build the quota key.
+     *
+     * Authenticated users keep one counter per user id. Other requests are
+     * scoped like the rate limits (custom key resolver, else client IP)
+     * instead of sharing a single counter between every anonymous client.
      */
     protected function buildQuotaKey(mixed $user, string $type): string
     {
-        $userId = $user?->id ?? 'anonymous';
-        $prefix = $this->config['drivers'][$this->config['driver'] ?? 'cache']['prefix'] ?? 'throttle:';
+        $scope = $user?->id ?? $this->resolveBaseKey(null);
+        $prefix = $this->getKeyPrefix();
 
-        return "{$prefix}quota:{$userId}:{$type}";
+        return "{$prefix}quota:{$scope}:{$type}";
     }
 
     /**
