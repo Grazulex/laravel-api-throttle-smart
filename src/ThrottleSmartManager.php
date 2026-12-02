@@ -419,7 +419,7 @@ class ThrottleSmartManager
         // Check API key bypass
         $bypassApiKeys = $bypassConfig['api_keys'] ?? [];
         $apiKey = $request->header('X-API-Key') ?? $request->header('Authorization');
-        if ($apiKey && in_array($apiKey, $bypassApiKeys, true)) {
+        if (is_string($apiKey) && $apiKey !== '' && is_array($bypassApiKeys) && $this->isBypassApiKey($apiKey, $bypassApiKeys)) {
             return true;
         }
 
@@ -469,6 +469,24 @@ class ThrottleSmartManager
         $this->currentUser = $user;
 
         return $this;
+    }
+
+    /**
+     * Compare an API key with every configured bypass key in constant time.
+     *
+     * @param  array<mixed>  $bypassApiKeys
+     */
+    protected function isBypassApiKey(string $apiKey, array $bypassApiKeys): bool
+    {
+        $matched = false;
+
+        foreach ($bypassApiKeys as $bypassApiKey) {
+            if (is_string($bypassApiKey) && $bypassApiKey !== '' && hash_equals($bypassApiKey, $apiKey)) {
+                $matched = true;
+            }
+        }
+
+        return $matched;
     }
 
     /**
