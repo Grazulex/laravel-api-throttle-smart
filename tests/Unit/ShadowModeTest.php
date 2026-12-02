@@ -33,33 +33,26 @@ beforeEach(function (): void {
     };
 
     $this->next = fn (): Response => new Response('ok');
+
+    // Spy on the log manager instead of mocking it strictly: the framework may
+    // log unrelated entries (for example PHP deprecations through the
+    // "deprecations" channel), which must not break the shadow mode assertions.
+    Log::spy();
+    Log::shouldReceive('channel')->andReturnSelf();
 });
 
 it('still returns 429 in the default enforce mode', function (): void {
-    Log::shouldReceive('channel')->never();
-
     $middleware = ($this->makeMiddleware)(['requests_per_minute' => 1]);
 
     expect($middleware->handle(($this->makeRequest)(), $this->next)->getStatusCode())->toBe(200)
         ->and($middleware->handle(($this->makeRequest)(), $this->next)->getStatusCode())->toBe(429);
+
+    Log::shouldNotHaveReceived('log');
 });
 
 it('serves rate limited requests and logs them in shadow mode', function (): void {
     config()->set('throttle-smart.mode', 'shadow');
     Event::fake([RateLimitExceeded::class]);
-
-    Log::shouldReceive('channel')->with(null)->once()->andReturnSelf();
-    Log::shouldReceive('log')
-        ->once()
-        ->withArgs(fn (string $level, string $message, array $context): bool => $level === 'warning'
-            && str_contains($message, 'shadow mode')
-            && $context['type'] === 'rate_limit'
-            && $context['limit_type'] === 'minute'
-            && $context['limit'] === 1
-            && $context['key'] === 'ip:10.0.0.3'
-            && $context['plan'] === 'free'
-            && $context['method'] === 'GET'
-            && $context['path'] === '/api/users');
 
     $middleware = ($this->makeMiddleware)(['requests_per_minute' => 1]);
 
@@ -71,15 +64,29 @@ it('serves rate limited requests and logs them in shadow mode', function (): voi
         ->and($response->headers->get('X-RateLimit-Remaining'))->toBe('0');
 
     Event::assertNotDispatched(RateLimitExceeded::class);
+
+    Log::shouldHaveReceived('channel')->with(null)->once();
+    Log::shouldHaveReceived('log')
+        ->withArgs(fn (string $level, string $message, array $context): bool => $level === 'warning'
+            && str_contains($message, 'shadow mode')
+            && $context['type'] === 'rate_limit'
+            && $context['limit_type'] === 'minute'
+            && $context['limit'] === 1
+            && $context['key'] === 'ip:10.0.0.3'
+            && $context['plan'] === 'free'
+            && $context['method'] === 'GET'
+            && $context['path'] === '/api/users')
+        ->once();
 });
 
 it('does not log requests within the limits in shadow mode', function (): void {
     config()->set('throttle-smart.mode', 'shadow');
-    Log::shouldReceive('channel')->never();
 
     $middleware = ($this->makeMiddleware)(['requests_per_minute' => 10]);
 
     expect($middleware->handle(($this->makeRequest)(), $this->next)->getStatusCode())->toBe(200);
+
+    Log::shouldNotHaveReceived('log');
 });
 
 it('uses the configured log channel and level', function (): void {
@@ -87,36 +94,30 @@ it('uses the configured log channel and level', function (): void {
     config()->set('throttle-smart.shadow.log_channel', 'throttle');
     config()->set('throttle-smart.shadow.log_level', 'info');
 
-    Log::shouldReceive('channel')->with('throttle')->once()->andReturnSelf();
-    Log::shouldReceive('log')->once()->withArgs(fn (string $level): bool => $level === 'info');
-
     $middleware = ($this->makeMiddleware)(['requests_per_minute' => 1]);
     $middleware->handle(($this->makeRequest)(), $this->next);
 
     expect($middleware->handle(($this->makeRequest)(), $this->next)->getStatusCode())->toBe(200);
+
+    Log::shouldHaveReceived('channel')->with('throttle')->once();
+    Log::shouldHaveReceived('log')->withArgs(fn (string $level): bool => $level === 'info')->once();
 });
 
 it('falls back to the warning level when the configured level is invalid', function (): void {
     config()->set('throttle-smart.mode', 'shadow');
     config()->set('throttle-smart.shadow.log_level', 'loud');
 
-    Log::shouldReceive('channel')->once()->andReturnSelf();
-    Log::shouldReceive('log')->once()->withArgs(fn (string $level): bool => $level === 'warning');
-
     $middleware = ($this->makeMiddleware)(['requests_per_minute' => 1]);
     $middleware->handle(($this->makeRequest)(), $this->next);
 
     expect($middleware->handle(($this->makeRequest)(), $this->next)->getStatusCode())->toBe(200);
+
+    Log::shouldHaveReceived('channel')->with(null)->once();
+    Log::shouldHaveReceived('log')->withArgs(fn (string $level): bool => $level === 'warning')->once();
 });
 
 it('serves requests over the concurrent limit and logs them in shadow mode', function (): void {
     config()->set('throttle-smart.mode', 'shadow');
-
-    Log::shouldReceive('channel')->once()->andReturnSelf();
-    Log::shouldReceive('log')
-        ->once()
-        ->withArgs(fn (string $level, string $message, array $context): bool => $context['type'] === 'concurrent'
-            && $context['limit'] === 1);
 
     $middleware = ($this->makeMiddleware)(['requests_per_minute' => 100, 'concurrent_requests' => 1]);
 
@@ -131,17 +132,17 @@ it('serves requests over the concurrent limit and logs them in shadow mode', fun
     $middleware->terminate($first, new Response('ok'));
 
     expect($this->cacheDriver->getConcurrentCount('throttle:ip:10.0.0.3:concurrent'))->toBe(0);
+
+    Log::shouldHaveReceived('channel')->with(null)->once();
+    Log::shouldHaveReceived('log')
+        ->withArgs(fn (string $level, string $message, array $context): bool => $context['type'] === 'concurrent'
+            && $context['limit'] === 1)
+        ->once();
 });
 
 it('serves requests over the daily bandwidth and logs them in shadow mode', function (): void {
     config()->set('throttle-smart.mode', 'shadow');
     Event::fake([QuotaExceeded::class]);
-
-    Log::shouldReceive('channel')->once()->andReturnSelf();
-    Log::shouldReceive('log')
-        ->once()
-        ->withArgs(fn (string $level, string $message, array $context): bool => $context['type'] === 'bandwidth'
-            && $context['limit'] === ThrottleSmartManager::BYTES_PER_MB);
 
     $middleware = ($this->makeMiddleware)(['requests_per_minute' => 100, 'bandwidth_per_day_mb' => 1]);
 
@@ -152,4 +153,10 @@ it('serves requests over the daily bandwidth and logs them in shadow mode', func
     expect($middleware->handle(($this->makeRequest)(), $this->next)->getStatusCode())->toBe(200);
 
     Event::assertNotDispatched(QuotaExceeded::class);
+
+    Log::shouldHaveReceived('channel')->with(null)->once();
+    Log::shouldHaveReceived('log')
+        ->withArgs(fn (string $level, string $message, array $context): bool => $context['type'] === 'bandwidth'
+            && $context['limit'] === ThrottleSmartManager::BYTES_PER_MB)
+        ->once();
 });
