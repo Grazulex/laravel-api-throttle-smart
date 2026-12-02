@@ -6,6 +6,7 @@ namespace Grazulex\ThrottleSmart;
 
 use Carbon\Carbon;
 use Closure;
+use Grazulex\ThrottleSmart\Attributes\RateLimit as RateLimitAttribute;
 use Grazulex\ThrottleSmart\Contracts\ConcurrencyStoreInterface;
 use Grazulex\ThrottleSmart\Contracts\StorageDriverInterface;
 use Grazulex\ThrottleSmart\Support\Plan;
@@ -14,6 +15,7 @@ use Grazulex\ThrottleSmart\Support\RateLimits;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Route;
 use Illuminate\Support\Str;
+use ReflectionClass;
 use Throwable;
 
 class ThrottleSmartManager
@@ -28,6 +30,13 @@ class ThrottleSmartManager
     protected ?Closure $keyResolver = null;
 
     protected mixed $currentUser = null;
+
+    /**
+     * Limits read from #[RateLimit] attributes, keyed by "Class@method".
+     *
+     * @var array<string, array<string, mixed>|null>
+     */
+    protected static array $attributeOverrides = [];
 
     /**
      * @param  array<string, mixed>  $config
@@ -410,7 +419,7 @@ class ThrottleSmartManager
         // Check API key bypass
         $bypassApiKeys = $bypassConfig['api_keys'] ?? [];
         $apiKey = $request->header('X-API-Key') ?? $request->header('Authorization');
-        if ($apiKey && in_array($apiKey, $bypassApiKeys, true)) {
+        if (is_string($apiKey) && $apiKey !== '' && is_array($bypassApiKeys) && $this->isBypassApiKey($apiKey, $bypassApiKeys)) {
             return true;
         }
 
@@ -460,6 +469,24 @@ class ThrottleSmartManager
         $this->currentUser = $user;
 
         return $this;
+    }
+
+    /**
+     * Compare an API key with every configured bypass key in constant time.
+     *
+     * @param  array<mixed>  $bypassApiKeys
+     */
+    protected function isBypassApiKey(string $apiKey, array $bypassApiKeys): bool
+    {
+        $matched = false;
+
+        foreach ($bypassApiKeys as $bypassApiKey) {
+            if (is_string($bypassApiKey) && $bypassApiKey !== '' && hash_equals($bypassApiKey, $apiKey)) {
+                $matched = true;
+            }
+        }
+
+        return $matched;
     }
 
     /**
@@ -573,32 +600,112 @@ class ThrottleSmartManager
     }
 
     /**
-     * Find the first endpoint override (config "endpoints") matching the request.
+     * Find the endpoint override for the request.
+     *
+     * The first matching config "endpoints" pattern wins. Otherwise the
+     * #[RateLimit] attribute of the route action (method, then controller
+     * class) is used.
      *
      * @return array{pattern: string, config: array<string, mixed>}|null
      */
     protected function resolveEndpointOverride(?Request $request): ?array
     {
-        $endpoints = $this->config['endpoints'] ?? [];
-
-        if (! $request instanceof Request || ! is_array($endpoints) || $endpoints === []) {
+        if (! $request instanceof Request) {
             return null;
         }
 
-        $method = strtoupper($request->method());
-        $path = trim($request->path(), '/');
+        $endpoints = $this->config['endpoints'] ?? [];
 
-        foreach ($endpoints as $pattern => $override) {
-            if (! is_string($pattern) || ! is_array($override)) {
-                continue;
-            }
+        if (is_array($endpoints) && $endpoints !== []) {
+            $method = strtoupper($request->method());
+            // Match the decoded path, like the router does: "/api/v1/logi%6E"
+            // reaches the "/api/v1/login" route and must get the same limits.
+            $path = trim($request->decodedPath(), '/');
 
-            if ($this->endpointMatches($pattern, $method, $path)) {
-                return ['pattern' => $pattern, 'config' => $override];
+            foreach ($endpoints as $pattern => $override) {
+                if (! is_string($pattern) || ! is_array($override)) {
+                    continue;
+                }
+
+                if ($this->endpointMatches($pattern, $method, $path)) {
+                    return ['pattern' => $pattern, 'config' => $override];
+                }
             }
         }
 
-        return null;
+        return $this->resolveAttributeOverride($request);
+    }
+
+    /**
+     * Build an endpoint override from the #[RateLimit] attribute of the route action.
+     *
+     * @return array{pattern: string, config: array<string, mixed>}|null
+     */
+    protected function resolveAttributeOverride(Request $request): ?array
+    {
+        $route = $request->route();
+
+        if (! $route instanceof Route) {
+            return null;
+        }
+
+        $class = $route->getControllerClass();
+
+        if (! is_string($class) || ! class_exists($class)) {
+            return null;
+        }
+
+        $method = $route->getActionMethod();
+        $id = $class.'@'.$method;
+
+        if (! array_key_exists($id, self::$attributeOverrides)) {
+            self::$attributeOverrides[$id] = $this->readRateLimitAttribute($class, $method);
+        }
+
+        $config = self::$attributeOverrides[$id];
+
+        return $config === null ? null : ['pattern' => 'attribute:'.$id, 'config' => $config];
+    }
+
+    /**
+     * Read the limits of the #[RateLimit] attribute of a controller method or class.
+     *
+     * @param  class-string  $class
+     * @return array<string, mixed>|null
+     */
+    protected function readRateLimitAttribute(string $class, string $method): ?array
+    {
+        $reflection = new ReflectionClass($class);
+        $attributes = $reflection->hasMethod($method)
+            ? $reflection->getMethod($method)->getAttributes(RateLimitAttribute::class)
+            : [];
+
+        if ($attributes === []) {
+            $attributes = $reflection->getAttributes(RateLimitAttribute::class);
+        }
+
+        if ($attributes === []) {
+            return null;
+        }
+
+        $attribute = $attributes[0]->newInstance();
+
+        $config = array_filter([
+            'requests_per_second' => $attribute->perSecond,
+            'requests_per_minute' => $attribute->perMinute,
+            'requests_per_hour' => $attribute->perHour,
+            'requests_per_day' => $attribute->perDay,
+        ], static fn (?int $limit): bool => $limit !== null);
+
+        if ($config === []) {
+            return null;
+        }
+
+        if ($attribute->scope !== null) {
+            $config['scope'] = $attribute->scope;
+        }
+
+        return $config;
     }
 
     /**
@@ -682,13 +789,17 @@ class ThrottleSmartManager
 
     /**
      * Build the quota key.
+     *
+     * Authenticated users keep one counter per user id. Other requests are
+     * scoped like the rate limits (custom key resolver, else client IP)
+     * instead of sharing a single counter between every anonymous client.
      */
     protected function buildQuotaKey(mixed $user, string $type): string
     {
-        $userId = $user?->id ?? 'anonymous';
-        $prefix = $this->config['drivers'][$this->config['driver'] ?? 'cache']['prefix'] ?? 'throttle:';
+        $scope = $user?->id ?? $this->resolveBaseKey(null);
+        $prefix = $this->getKeyPrefix();
 
-        return "{$prefix}quota:{$userId}:{$type}";
+        return "{$prefix}quota:{$scope}:{$type}";
     }
 
     /**

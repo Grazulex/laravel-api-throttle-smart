@@ -257,11 +257,15 @@ return [
     |--------------------------------------------------------------------------
     | Bypass Configuration
     |--------------------------------------------------------------------------
+    | Requests matching one of these rules skip every limit.
+    | "ips" are compared with $request->ip(): behind a reverse proxy, configure
+    | Laravel's trusted proxies first, otherwise every request has the proxy
+    | address (often 127.0.0.1) and listing it would disable throttling.
+    | "api_keys" are compared with the X-API-Key header (or, when it is
+    | absent, the raw Authorization header).
     */
     'bypass' => [
-        'ips' => [
-            '127.0.0.1',
-        ],
+        'ips' => [],
         'api_keys' => [],
         'users' => [
             'ids' => [],

@@ -15,14 +15,17 @@ beforeEach(function (): void {
 it('increments counter for first request', function (): void {
     $driver = new CacheDriver($this->cache, ['prefix' => 'test:', 'store' => 'default']);
 
+    $this->repository->shouldReceive('add')
+        ->with('test:test-key', 0, 60)
+        ->once()
+        ->andReturn(true);
+
     $this->repository->shouldReceive('increment')
-        ->with('test:test-key')
+        ->with('test:test-key', 1)
         ->once()
         ->andReturn(1);
 
-    $this->repository->shouldReceive('put')
-        ->with('test:test-key', 1, 60)
-        ->once();
+    $this->repository->shouldNotReceive('put');
 
     $result = $driver->increment('test-key', 60);
 
@@ -33,8 +36,13 @@ it('increments counter for first request', function (): void {
 it('increments counter for subsequent requests', function (): void {
     $driver = new CacheDriver($this->cache, ['prefix' => 'test:', 'store' => 'default']);
 
+    $this->repository->shouldReceive('add')
+        ->with('test:test-key', 0, 60)
+        ->once()
+        ->andReturn(false);
+
     $this->repository->shouldReceive('increment')
-        ->with('test:test-key')
+        ->with('test:test-key', 1)
         ->once()
         ->andReturn(5);
 
